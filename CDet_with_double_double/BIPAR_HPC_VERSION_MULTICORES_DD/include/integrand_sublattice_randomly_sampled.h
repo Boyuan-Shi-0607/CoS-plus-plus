@@ -2,6 +2,7 @@
 #define BIPARTITE_LATTICE_PRINCIPAL_MINOR_CDET_INTEGRAND_SUBLATTICE_RANDOMLY_SAMPLED_H
 
 #include "fast_principle_minors.h"
+#include "../utility/my_funcs.h"
 #include <functional>
 #include <vector>
 #include <cstddef>

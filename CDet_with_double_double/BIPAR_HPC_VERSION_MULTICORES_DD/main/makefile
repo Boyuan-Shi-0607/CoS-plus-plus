@@ -1,6 +1,6 @@
 # Compiler
 CXX = g++
-CXXFLAGS = -std=c++20 -O3 -march=native -I$(SRC_DIR)/../include -I$(SRC_DIR)/../utility -I$(CUR_DIR) -I$(HDF5_INCLUDE_DIR)
+CXXFLAGS = -std=c++20 -O3 -march=native -fno-fast-math -ffp-contract=off -I$(SRC_DIR)/../include -I$(SRC_DIR)/../utility -I$(CUR_DIR) -I$(HDF5_INCLUDE_DIR)
 LDFLAGS= -pthread
 
 # Define the path to your external parameters file.

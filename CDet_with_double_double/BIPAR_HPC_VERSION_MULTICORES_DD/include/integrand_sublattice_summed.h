@@ -30,26 +30,22 @@ struct FPMWorkspaceManager {
         std::vector<double> d_out_raw_up;
         std::vector<double> d_out_raw_down;
         std::vector<double> d_minors_result;
-
-        ThreadLocalBuffers() {
-            // Pre-allocate all buffers
-            dd_workspace.resize(2 * WORKSPACE_SIZE);
-            dd_out_raw_up.resize(OUT_RAW_SIZE);
-            dd_out_raw_down.resize(OUT_RAW_SIZE);
-            dd_minors_result.resize(MINORS_SIZE);
-
-            d_workspace.resize(2 * WORKSPACE_SIZE);
-            d_out_raw_up.resize(OUT_RAW_SIZE);
-            d_out_raw_down.resize(OUT_RAW_SIZE);
-            d_minors_result.resize(MINORS_SIZE);
-        }
     };
 
     static thread_local ThreadLocalBuffers buffers;
+    // Allocate only the requested precision and largest order seen by this thread.
+    template<class T> static void ensure_size(std::vector<T>& v, size_t needed) {
+        if (v.size() < needed) v.resize(needed);
+    }
 
     // Get buffers for DoubleDouble computation
     static void get_dd_buffers(DoubleDouble*& workspace, DoubleDouble*& out_raw_up,
-                              DoubleDouble*& out_raw_down, DoubleDouble*& minors_result) {
+                              DoubleDouble*& out_raw_down, DoubleDouble*& minors_result, int order = FPM_MAXN) {
+        fpm_detail::validate_ternary_order(order);
+        ensure_size(buffers.dd_workspace, WORKSPACE_SIZE);
+        ensure_size(buffers.dd_out_raw_up, pow3_table[order]);
+        ensure_size(buffers.dd_out_raw_down, pow3_table[order]);
+        ensure_size(buffers.dd_minors_result, pow2_table[order] - 1);
         workspace = buffers.dd_workspace.data();
         out_raw_up = buffers.dd_out_raw_up.data();
         out_raw_down = buffers.dd_out_raw_down.data();
@@ -58,7 +54,12 @@ struct FPMWorkspaceManager {
 
     // Get buffers for double computation
     static void get_double_buffers(double*& workspace, double*& out_raw_up,
-                                  double*& out_raw_down, double*& minors_result) {
+                                  double*& out_raw_down, double*& minors_result, int order = FPM_MAXN) {
+        fpm_detail::validate_ternary_order(order);
+        ensure_size(buffers.d_workspace, WORKSPACE_SIZE);
+        ensure_size(buffers.d_out_raw_up, pow3_table[order]);
+        ensure_size(buffers.d_out_raw_down, pow3_table[order]);
+        ensure_size(buffers.d_minors_result, pow2_table[order] - 1);
         workspace = buffers.d_workspace.data();
         out_raw_up = buffers.d_out_raw_up.data();
         out_raw_down = buffers.d_out_raw_down.data();
@@ -67,7 +68,7 @@ struct FPMWorkspaceManager {
 };
 
 // Define thread-local storage
-thread_local FPMWorkspaceManager::ThreadLocalBuffers FPMWorkspaceManager::buffers;
+inline thread_local FPMWorkspaceManager::ThreadLocalBuffers FPMWorkspaceManager::buffers;
 
 // Modified DP Z-transform for pre-multiplied minors
 template<typename T>
@@ -252,10 +253,10 @@ inline DoubleDouble integrand_sublattice_summed_dd(const DoubleDouble beta_s,
 
     // Get pre-allocated buffers
     DoubleDouble *workspace, *out_raw_up, *out_raw_down, *minors_premultiplied;
-    FPMWorkspaceManager::get_dd_buffers(workspace, out_raw_up, out_raw_down, minors_premultiplied);
+    FPMWorkspaceManager::get_dd_buffers(workspace, out_raw_up, out_raw_down, minors_premultiplied, order_num);
 
     // Use the pre-allocated buffers for FPM computation
-    compute_postprocessed_minors(vec1, vec2, order_num, workspace, out_raw_up, out_raw_down, minors_premultiplied);
+    compute_postprocessed_minors(vec1, vec2, order_num, workspace, out_raw_up, out_raw_down, minors_premultiplied, tol);
 
     // Check for NaN in result
     for (int i = 0; i < pow2_table[order_num] - 1; ++i) {
@@ -266,6 +267,15 @@ inline DoubleDouble integrand_sublattice_summed_dd(const DoubleDouble beta_s,
 
     // Use modified DP transform for pre-multiplied minors
     auto c_result = compute_dp_ztransform_premultiplied<DoubleDouble>(minors_premultiplied, order_num);
+    // Shifted-density determinants contain a scalar alpha_down*alpha_up/U^2.
+    // Connected recursion removes it beyond first order, but at order one it
+    // must be subtracted explicitly, as in integrand_temp_dd.
+    if (order_num == 1) {
+        const DoubleDouble scalar =
+            (alpha_down + delta_down) * (alpha_up + delta_up) +
+            (alpha_down - delta_down) * (alpha_up - delta_up);
+        c_result -= beta_s * DoubleDouble(N1) * DoubleDouble(N2) * scalar / U_s;
+    }
 
     // Use pre-computed constants
     DoubleDouble pow_1;
@@ -381,10 +391,10 @@ T integrand_sublattice_summed(const T beta_s,
 
     // Get pre-allocated buffers (for double type)
     double *workspace, *out_raw_up, *out_raw_down, *minors_premultiplied;
-    FPMWorkspaceManager::get_double_buffers(workspace, out_raw_up, out_raw_down, minors_premultiplied);
+    FPMWorkspaceManager::get_double_buffers(workspace, out_raw_up, out_raw_down, minors_premultiplied, order_num);
 
     // Use pre-allocated buffers
-    compute_postprocessed_minors(vec1, vec2, order_num, workspace, out_raw_up, out_raw_down, minors_premultiplied);
+    compute_postprocessed_minors(vec1, vec2, order_num, workspace, out_raw_up, out_raw_down, minors_premultiplied, tol);
 
     // Check for NaN
     for (int i = 0; i < pow2_table[order_num] - 1; ++i) {
@@ -395,6 +405,11 @@ T integrand_sublattice_summed(const T beta_s,
 
     // Use modified DP transform
     auto c_result = compute_dp_ztransform_premultiplied<T>(minors_premultiplied, order_num);
+    if (order_num == 1) {
+        const T scalar = (alpha_down + delta_down) * (alpha_up + delta_up) +
+                         (alpha_down - delta_down) * (alpha_up - delta_up);
+        c_result -= beta_s * T(N1) * T(N2) * scalar / U_s;
+    }
 
     // Use pre-computed normalization factor
     const T val = std::pow(-1.0, order_num) * c_result * constants.normalization_factor;

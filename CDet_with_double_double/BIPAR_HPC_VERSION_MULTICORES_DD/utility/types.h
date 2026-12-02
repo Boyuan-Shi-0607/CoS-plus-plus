@@ -38,23 +38,18 @@ struct DoubleDouble {
         // For integers that fit exactly in double, lo is exactly 0
     }
 
-    // Constructor for unsigned long long
-    constexpr explicit DoubleDouble(unsigned long long x) noexcept : hi(static_cast<double>(x)), lo(0) {
-        // For integers that fit exactly in double, lo is exactly 0
-        // Note: for very large unsigned long long values, there may be precision loss
+    // Split 64-bit integers into exactly representable 32-bit pieces.
+    constexpr explicit DoubleDouble(unsigned long long x) noexcept
+        : hi(double(x >> 32) * 4294967296.0), lo(double(x & 0xffffffffULL)) {
+        renormalize();
     }
-
-    // Constructor for unsigned long long
-    constexpr explicit DoubleDouble(long long x) noexcept : hi(static_cast<double>(x)), lo(0) {
-        // For integers that fit exactly in double, lo is exactly 0
-        // Note: for very large unsigned long long values, there may be precision loss
+    constexpr explicit DoubleDouble(long long x) noexcept
+        : DoubleDouble(x < 0 ? 0ULL - static_cast<unsigned long long>(x)
+                             : static_cast<unsigned long long>(x)) {
+        if (x < 0) { hi = -hi; lo = -lo; }
     }
-
-    // Constructor for unsigned long long
-    constexpr explicit DoubleDouble(unsigned long x) noexcept : hi(static_cast<double>(x)), lo(0) {
-        // For integers that fit exactly in double, lo is exactly 0
-        // Note: for very large unsigned long long values, there may be precision loss
-    }
+    constexpr explicit DoubleDouble(unsigned long x) noexcept
+        : DoubleDouble(static_cast<unsigned long long>(x)) {}
 
     constexpr explicit DoubleDouble(double x) noexcept : hi(x), lo(0) {}
 
@@ -64,7 +59,7 @@ struct DoubleDouble {
         lo = static_cast<double>(residual);
     }
 
-    constexpr DoubleDouble(double h, double l) noexcept : hi(h), lo(l) {}
+    constexpr DoubleDouble(double h, double l) noexcept : hi(h), lo(l) { renormalize(); }
 
     // Arithmetic helpers
     static inline constexpr double quick_two_sum(double a, double b, double &err) noexcept {
@@ -88,35 +83,35 @@ struct DoubleDouble {
 
     // Renormalization
     constexpr void renormalize() noexcept {
-        double s = hi + lo;
-        lo = lo - (s - hi);
+        double error;
+        double s = two_sum(hi, lo, error);
         hi = s;
+        lo = std::isfinite(s) ? error : 0.0;
     }
 
     // Arithmetic operations
     friend constexpr DoubleDouble operator+(const DoubleDouble &x, const DoubleDouble &y) noexcept {
-        double s, e, t, f;
-        s = two_sum(x.hi, y.hi, e);
-        t = x.lo + y.lo;
-        f = e + t;
+        // Compensate both high- and low-word sums (as in the Renyi core).
+        double s2, t2;
+        double s1 = two_sum(x.hi, y.hi, s2);
+        if (!std::isfinite(s1)) return DoubleDouble(s1);
+        double t1 = two_sum(x.lo, y.lo, t2);
+        s2 += t1;
+        s1 = quick_two_sum(s1, s2, s2);
+        s2 += t2;
         DoubleDouble r;
-        r.hi = quick_two_sum(s, f, r.lo);
+        r.hi = quick_two_sum(s1, s2, r.lo);
         return r;
     }
 
     friend constexpr DoubleDouble operator-(const DoubleDouble &x, const DoubleDouble &y) noexcept {
-        double s, e, t, f;
-        s = two_sum(x.hi, -y.hi, e);
-        t = x.lo - y.lo;
-        f = e + t;
-        DoubleDouble r;
-        r.hi = quick_two_sum(s, f, r.lo);
-        return r;
+        return x + (-y);
     }
 
     friend constexpr DoubleDouble operator*(const DoubleDouble &x, const DoubleDouble &y) noexcept {
         double p, e;
         p = two_prod(x.hi, y.hi, e);
+        if (!std::isfinite(p)) return DoubleDouble(p);
         e += x.hi * y.lo + x.lo * y.hi + x.lo * y.lo;
         DoubleDouble r;
         r.hi = quick_two_sum(p, e, r.lo);
@@ -125,9 +120,12 @@ struct DoubleDouble {
 
     friend DoubleDouble operator/(const DoubleDouble &x, const DoubleDouble &y) {
         double q1 = x.hi / y.hi;
+        if (!std::isfinite(q1)) return DoubleDouble(q1);
         DoubleDouble r = x - DoubleDouble(q1) * y;
         double q2 = (r.hi + r.lo) / y.hi;
-        DoubleDouble q = DoubleDouble(q1) + DoubleDouble(q2);
+        r -= DoubleDouble(q2) * y;
+        double q3 = (r.hi + r.lo) / y.hi;
+        DoubleDouble q = DoubleDouble(q1) + (DoubleDouble(q2) + DoubleDouble(q3));
         q.renormalize();
         return q;
     }
@@ -167,11 +165,11 @@ struct DoubleDouble {
     }
 
     friend bool operator<=(const DoubleDouble& a, const DoubleDouble& b) {
-        return !(a > b);
+        return a < b || a == b;
     }
 
     friend bool operator>=(const DoubleDouble& a, const DoubleDouble& b) {
-        return !(a < b);
+        return a > b || a == b;
     }
 
     friend bool operator==(const DoubleDouble& a, const DoubleDouble& b) {
@@ -197,7 +195,7 @@ inline DoubleDouble DD_TWO_PI() {
 // Robust floor function for DoubleDouble
 inline int dd_floor_to_int(const DoubleDouble& x) {
     // 0. Reject NaNs / infinities so the behaviour is defined.
-    if (!std::isfinite(x.hi))
+    if (!std::isfinite(x.hi) || !std::isfinite(x.lo))
         throw std::domain_error("dd_floor_to_int: non-finite input");
 
     // 1. Floor the high component (quick).
@@ -230,10 +228,10 @@ inline DoubleDouble dd_floor(const DoubleDouble& x) {
 
 // Absolute value for DoubleDouble
 inline DoubleDouble dd_abs(const DoubleDouble& x) {
-    return (x.hi < 0.0) ? -x : x;
+    return (x.hi < 0.0 || (x.hi == 0.0 && x.lo < 0.0)) ? -x : x;
 }
 
-// For sqrt, exp, cos, sin etc - use cpp_dec_float
+// For transcendental functions, evaluate through MP_Real and round to two words.
 inline DoubleDouble dd_sqrt(const DoubleDouble& x) {
     MP_Real x_mp = x.to_mp_real();
     MP_Real result_mp = boost::multiprecision::sqrt(x_mp);
@@ -322,7 +320,7 @@ using Int5DVector = std::vector<std::vector<std::vector<std::vector<std::vector<
 
 // Output stream operator for DoubleDouble
 inline std::ostream& operator<<(std::ostream& os, const DoubleDouble& x) {
-    return os << std::fixed << std::setprecision(32) << x.to_double();
+    return os << x.to_mp_real();
 }
 
 #endif // TYPES_H
